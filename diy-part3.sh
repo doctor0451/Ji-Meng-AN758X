@@ -7,8 +7,8 @@
 # 开关（环境变量覆盖）：
 #   INSTALL_PLUGINS      : true  (plugin.txt 里的插件，默认装)
 #   INSTALL_CARBON       : true  (luci-theme-carbon，默认装)
-#   DOCKER_KERNEL_ENABLED: true  (Docker 内核支持，通过 dockerd 包依赖带出，默认开)
-#   DOCKER_APPS_ENABLED  : false (docker-compose + luci-app-dockerman，默认关)
+#   DOCKER_KERNEL_ENABLED: true  (Docker 内核支持，仅编内核模块，默认开)
+#   DOCKER_APPS_ENABLED  : false (Docker 用户态软件，默认关)
 # ================================================================
 set -euo pipefail
 
@@ -134,34 +134,50 @@ if [ "$INSTALL_CARBON" = "true" ]; then
 fi
 
 # ---------------------------------------------------------
-# 3. Docker 内核支持
+# 3. Docker 内核支持（纯内核模块，不含用户态引擎）
 # ---------------------------------------------------------
 if [ "$DOCKER_KERNEL_ENABLED" = "true" ]; then
-  echo "--- Docker 内核支持（通过 dockerd 依赖带出）---"
-  enable_pkg "dockerd"
-  enable_pkg "containerd"
-  # 补全 kmod-dm 的硬依赖
+  echo "--- Docker 内核支持（仅内核模块与符号）---"
   enable_kernel_sym "DAX"
   enable_kernel_sym "ENCRYPTED_KEYS"
-  enable_pkg "kmod-dax"
-  enable_pkg "kmod-keys-encrypted"
+  
+  for kmod in \
+      kmod-veth \
+      kmod-ipt-nat \
+      kmod-ipt-nat6 \
+      kmod-ipt-physdev \
+      kmod-ipt-extra \
+      kmod-nf-ipvs \
+      kmod-br-netfilter \
+      kmod-nft-compat \
+      kmod-dm \
+      kmod-fs-ext4 \
+      kmod-fs-btrfs \
+      kmod-ipvlan \
+      kmod-dax \
+      kmod-keys-encrypted \
+  ; do
+      enable_pkg "$kmod"
+  done
 else
   echo "--- Docker 内核支持未启用 ---"
-  disable_pkg "dockerd"
-  disable_pkg "containerd"
 fi
 
 # ---------------------------------------------------------
-# 4. Docker 用户态
+# 4. Docker 用户态（包含引擎、客户端、Compose 及 LuCI）
 # ---------------------------------------------------------
 if [ "$DOCKER_APPS_ENABLED" = "true" ]; then
-  echo "--- Docker 用户态 ---"
+  echo "--- Docker 用户态软件 ---"
+  enable_pkg "containerd"
+  enable_pkg "dockerd"
   enable_pkg "docker"
   enable_pkg "docker-compose"
   enable_pkg "luci-app-dockerman"
   enable_pkg "luci-i18n-dockerman-zh-cn"
 else
   echo "--- Docker 用户态未启用，强制剔除相关包 ---"
+  disable_pkg "containerd"
+  disable_pkg "dockerd"
   disable_pkg "docker"
   disable_pkg "docker-compose"
   disable_pkg "luci-app-dockerman"
