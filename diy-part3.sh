@@ -5,10 +5,10 @@
 # 执行时机：diy-part1.sh 之后、diy-part2.sh 之前
 #
 # 开关（环境变量覆盖）：
-#   INSTALL_PLUGINS  : true  (plugin.txt 里的插件，默认装)
-#   INSTALL_CARBON   : true  (luci-theme-carbon，默认装)
-#   DOCKER_KERNEL    : true  (Docker 内核支持，通过 dockerd 包依赖带出，默认开)
-#   DOCKER_USERLAND  : false (docker-compose + luci-app-dockerman，默认关)
+#   INSTALL_PLUGINS      : true  (plugin.txt 里的插件，默认装)
+#   INSTALL_CARBON       : true  (luci-theme-carbon，默认装)
+#   DOCKER_KERNEL_ENABLED: true  (Docker 内核支持，通过 dockerd 包依赖带出，默认开)
+#   DOCKER_APPS_ENABLED  : false (docker-compose + luci-app-dockerman，默认关)
 # ================================================================
 set -euo pipefail
 
@@ -17,8 +17,8 @@ mkdir -p "$PKG_DIR"
 
 : "${INSTALL_PLUGINS:=true}"
 : "${INSTALL_CARBON:=true}"
-: "${DOCKER_KERNEL:=true}"
-: "${DOCKER_USERLAND:=false}"
+: "${DOCKER_KERNEL_ENABLED:=true}"
+: "${DOCKER_APPS_ENABLED:=false}"
 
 # plugin.txt 定位：优先脚本同目录上一级，其次 GITHUB_WORKSPACE
 PLUGIN_FILE="$(dirname "$0")/../plugin.txt"
@@ -27,7 +27,8 @@ PLUGIN_FILE="$(dirname "$0")/../plugin.txt"
 
 echo "=========================================="
 echo "diy-part3.sh 开始"
-echo "  插件=$INSTALL_PLUGINS  Carbon=$INSTALL_CARBON  Docker内核=$DOCKER_KERNEL  Docker用户态=$DOCKER_USERLAND"
+echo "  插件=$INSTALL_PLUGINS  Carbon=$INSTALL_CARBON"
+echo "  Docker内核=$DOCKER_KERNEL_ENABLED  Docker用户态=$DOCKER_APPS_ENABLED"
 echo "=========================================="
 
 clone() {  # clone <url> <dir> [branch]
@@ -50,6 +51,14 @@ enable_pkg() {
   sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set/d" .config 2>/dev/null || true
   echo "CONFIG_PACKAGE_${pkg}=y" >> .config
   echo "  ✅ ${pkg}=y"
+}
+
+# 强制剔除包（当网页选择 false 时，防止被其他配置意外带出）
+disable_pkg() {
+  local pkg="$1"
+  sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set/d" .config 2>/dev/null || true
+  echo "# CONFIG_PACKAGE_${pkg} is not set" >> .config
+  echo "  ❌ ${pkg} is not set"
 }
 
 # 把 CONFIG_<sym>=y 写入 .config（内核符号，去重：先删旧行）
@@ -127,12 +136,7 @@ fi
 # ---------------------------------------------------------
 # 3. Docker 内核支持
 # ---------------------------------------------------------
-# dockerd / containerd 的 DEPENDS 与 Config.in 会自动 select
-# 所需内核符号（KERNEL_CGROUP_* / kmod-veth / kmod-nf-nat 等），
-# 故只需打开 dockerd，内核支持随依赖带出，不必手改内核 config。
-# 但 kmod-dm 在 6.x 内核上硬依赖 kmod-dax 和 kmod-keys-encrypted，
-# 需在此显式启用，否则最终组装镜像时会因找不到这两个包而失败。
-if [ "$DOCKER_KERNEL" = "true" ]; then
+if [ "$DOCKER_KERNEL_ENABLED" = "true" ]; then
   echo "--- Docker 内核支持（通过 dockerd 依赖带出）---"
   enable_pkg "dockerd"
   enable_pkg "containerd"
@@ -141,15 +145,27 @@ if [ "$DOCKER_KERNEL" = "true" ]; then
   enable_kernel_sym "ENCRYPTED_KEYS"
   enable_pkg "kmod-dax"
   enable_pkg "kmod-keys-encrypted"
+else
+  echo "--- Docker 内核支持未启用 ---"
+  disable_pkg "dockerd"
+  disable_pkg "containerd"
 fi
 
 # ---------------------------------------------------------
-# 4. Docker 用户态（默认关闭）
+# 4. Docker 用户态
 # ---------------------------------------------------------
-if [ "$DOCKER_USERLAND" = "true" ]; then
+if [ "$DOCKER_APPS_ENABLED" = "true" ]; then
   echo "--- Docker 用户态 ---"
+  enable_pkg "docker"
   enable_pkg "docker-compose"
   enable_pkg "luci-app-dockerman"
+  enable_pkg "luci-i18n-dockerman-zh-cn"
+else
+  echo "--- Docker 用户态未启用，强制剔除相关包 ---"
+  disable_pkg "docker"
+  disable_pkg "docker-compose"
+  disable_pkg "luci-app-dockerman"
+  disable_pkg "luci-i18n-dockerman-zh-cn"
 fi
 
 # ---------------------------------------------------------
@@ -187,19 +203,11 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   if [ "$INSTALL_CARBON" = "true" ] && \
      ! grep -qx "Package: luci-theme-carbon" tmp/.packageinfo 2>/dev/null; then
     echo "::error::luci-theme-carbon 未进 tmp/.packageinfo"
-    for f in logs/package/custom/luci-theme-carbon/dump.txt \
-             logs/package/luci-theme-carbon/dump.txt; do
-      [ -f "$f" ] && { echo "===== $f ====="; tail -25 "$f"; }
-    done
     exit 1
   fi
 
   if ! grep -qx "Package: luci-app-traffic" tmp/.packageinfo 2>/dev/null; then
     echo "::error::luci-app-traffic 未进 tmp/.packageinfo"
-    for f in logs/package/custom/luci-app-traffic/dump.txt \
-             logs/package/luci-app-traffic/dump.txt; do
-      [ -f "$f" ] && { echo "===== $f ====="; tail -25 "$f"; }
-    done
     exit 1
   fi
 
