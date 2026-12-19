@@ -613,4 +613,4 @@ jobs:
           FAIL=0
           for pair in "${{ steps.probe.outputs.backend }}:${PRIVATE_REPO}:${PRIVATE_REPO_BRANCH}" \
                       "${{ steps.probe.outputs.luci }}:${FTTR_LUCI_REPO}:${FTTR_LUCI_BRANCH}"; do
-            vis="${pair%%:*}";     rest="${pair
+            vis="${pair%%:*}
