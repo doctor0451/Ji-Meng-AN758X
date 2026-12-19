@@ -1,4 +1,4 @@
-name: Build My PonWrt (Airoha AN758x PON)
+name:  MY-build-ponwrt (Airoha AN758x PON)
 
 env:
   BUILD_ROOT: /workdir
