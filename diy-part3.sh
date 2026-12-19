@@ -20,10 +20,10 @@ mkdir -p "$PKG_DIR"
 : "${DOCKER_KERNEL_ENABLED:=true}"
 : "${DOCKER_APPS_ENABLED:=false}"
 
-# plugin.txt 定位：优先脚本同目录上一级，其次 GITHUB_WORKSPACE
-PLUGIN_FILE="$(dirname "$0")/../plugin.txt"
+# plugin.txt 定位：优先脚本同目录，其次 GITHUB_WORKSPACE
+PLUGIN_FILE="$(dirname "$0")/plugin.txt"
 [ -f "$PLUGIN_FILE" ] || PLUGIN_FILE="${GITHUB_WORKSPACE:-.}/plugin.txt"
-[ -f "$PLUGIN_FILE" ] || { echo "::error::plugin.txt 不存在"; exit 1; }
+[ -f "$PLUGIN_FILE" ] || { echo "::error::plugin.txt 不存在（找过 $(dirname "$0")/plugin.txt 和 ${GITHUB_WORKSPACE:-.}/plugin.txt）"; exit 1; }
 
 echo "=========================================="
 echo "diy-part3.sh 开始"
@@ -81,7 +81,8 @@ parse_and_enable() {
   local section="" raw line pkg
   while IFS= read -r raw; do
     line="${raw%%#*}"
-    line="$(printf '%s' "$line" | xargs)"
+    # 用 sed 去首尾空白，避免 xargs 对引号/反斜杠的解析副作用
+    line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [ -z "$line" ] && continue
 
     case "$line" in
@@ -140,7 +141,7 @@ if [ "$DOCKER_KERNEL_ENABLED" = "true" ]; then
   echo "--- Docker 内核支持（仅内核模块与符号）---"
   enable_kernel_sym "DAX"
   enable_kernel_sym "ENCRYPTED_KEYS"
-  
+
   for kmod in \
       kmod-veth \
       kmod-ipt-nat \
@@ -209,10 +210,14 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   rm -f tmp/info/.files* 2>/dev/null
   find "$PKG_DIR" -type f -exec touch {} + 2>/dev/null || true
 
+  # ⚠ set -e 下管道失败会立即终止，绕不到下面的 if。用 set +e 包住。
   echo ">>> make prepare-tmpinfo"
+  set +e
   make prepare-tmpinfo OPENWRT_BUILD= V=s 2>&1 | tail -30
-  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-    echo "::error::prepare-tmpinfo 失败"
+  RC=${PIPESTATUS[0]}
+  set -e
+  if [ "$RC" -ne 0 ]; then
+    echo "::error::prepare-tmpinfo 失败 (rc=$RC)"
     exit 1
   fi
 
