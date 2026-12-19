@@ -76,19 +76,19 @@ on:
         default: 'fiberhome_hg5585f-ct'
         type: choice
         options:
-          - fiberhome_hg5585f-cu
+          #- fiberhome_hg5585f-cu
           - fiberhome_hg5585f-ct
-          - fiberhome_hg5382a
+          #- fiberhome_hg5382a
           - fiberhome_an4475-g2
-          - gemtek_xg2010g
+          #- gemtek_xg2010g
           - nokia_xg-040g-md-ubi
-          - nokia_xg-040g-tf-ubi
-          - unionman_ung00a
-          - znxt_zn504xg-d
-          - znxt_zn515xg-d
+          #- nokia_xg-040g-tf-ubi
+          #- unionman_ung00a
+          #- znxt_zn504xg-d
+          #- znxt_zn515xg-d
           - h3c_hm2004-du
-          - nokia_xg-040g-mf
-          - nokia_xg-040g-mf-ubi
+          #- nokia_xg-040g-mf
+          #- nokia_xg-040g-mf-ubi
           - all
       opt_arm64ce:
         description: 'arm64 汇编加密实现（AN7581 走 NEON 位切片 / AN7583 走 CE，按 SoC 自动选）'
