@@ -29,6 +29,8 @@ env:
   IGNORE_CACHE: ${{ github.event.inputs.ignore_cache || 'false' }}
   FW_BUILD_TIME: ''                 # 留空 = 自动取构建时时间（Asia/Shanghai）
   FW_DESC_SUFFIX: ''               # 留空 = "· qwe · <构建时间>"；填了则完全自定义
+  # 固件文件名插入构建时间戳。下划线无冒号：upload-artifact 拒绝 `: " < > | * ?`。
+  # 改名后同名覆盖失效，旧资产会累积在同一个 Release，需手动清理。
   FW_TS_NAME: 'true'
   OPT_CRYPTO_ARM64CE: ${{ github.event.inputs.opt_arm64ce == '1' && '1' || '0' }}
   OPT_CRYPTO_CHACHA:  ${{ github.event.inputs.opt_chacha  == '1' && '1' || '0' }}
@@ -70,7 +72,7 @@ on:
       profile:
         description: '机型 profile (all=全机型编译)'
         required: true
-        default: 'fiberhome_hg5585f-ct'
+        default: 'fiberhome_an4475-g2'
         type: choice
         options:
           # - fiberhome_hg5585f-cu
@@ -93,6 +95,7 @@ on:
         options:
           - '0'
           - '1'
+
       opt_chacha:
         description: 'ChaCha20-Poly1305 NEON（Xray / sing-box / WireGuard 推荐）。注：机型 configs 里 chacha20 三个包本就默认 =y，此开关主要额外带 gcm/ccm/ctr/xts'
         required: false
@@ -101,6 +104,7 @@ on:
         options:
           - '0'
           - '1'
+
       opt_eip93:
         description: 'EIP93 硬件加密引擎（仅大块 IPSec / 大文件 TLS 有收益，小包更慢）'
         required: false
@@ -109,6 +113,7 @@ on:
         options:
           - '0'
           - '1'
+
       scope:
         description: '构建范围 (toolchain-only 仅预热工具链缓存)'
         required: true
@@ -212,10 +217,14 @@ permissions:
   contents: write
   actions: write
 
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # 首次冷构建（工具链+全量 kmod）易超时，建议先跑 toolchain-only 预热
     timeout-minutes: 350
+
+    # 供 cache-rollover 删旧代，它不重算 key
     outputs:
       cache_prefix: ${{ steps.cache-key.outputs.prefix }}
       cache_key: ${{ steps.cache-key.outputs.key }}
@@ -228,14 +237,16 @@ jobs:
         uses: actions/checkout@v5
         with:
           persist-credentials: false
-
       - name: Resolve device profile
         id: resolve
         run: |
           PROFILE="${PROFILE}"
           SOC="${SOC}"
+
+          # 用「年+周」做缓存版本号：用 run_id 会每轮存一份新副本，刷爆 10GB 配额
           echo "week=$(date +%Y%W)" >> "$GITHUB_OUTPUT"
 
+          # AN4475-G2 的板级支持只在 qwe-qaq/ponwrt（source=fork）
           if [ "$PROFILE" = "fiberhome_an4475-g2" ] && [ "${SOURCE}" != "fork" ]; then
             echo "::warning::AN4475-G2 的板级支持在 qwe-qaq/ponwrt（source=fork），当前 ${SOURCE} 尚无该 profile；请把 source 选为 fork"
           fi
@@ -247,9 +258,13 @@ jobs:
             esac
           fi
 
+          # 若传入的 soc 与机型冲突，以机型为准
           echo "SOC=$SOC" >> "$GITHUB_ENV"
           echo "PROFILE=$PROFILE" >> "$GITHUB_ENV"
+          # DEVICE_NAME 同时决定 artifact 名 / Release tag / 旧 tag 清理三处；
+          # 末尾带 host 模式，source 与 prebuilt 并行时产物不互相覆盖。
           echo "DEVICE_NAME=ponwrt-${SOC}-${PROFILE}-${HOST_MODE}" >> "$GITHUB_ENV"
+          # profile=all 用 SoC 通用配置
           if [ "$PROFILE" = "all" ]; then
             echo "CONFIG_FILE=configs/${SOC}.config" >> "$GITHUB_ENV"
           else
@@ -271,28 +286,33 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          # --- 删除预装大件 ---
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm \
             /usr/local/share/powershell /usr/share/swift 2>/dev/null || true
           sudo docker image prune --all --force 2>/dev/null || true
           sudo -E apt-get -yqq purge firefox snapd 2>/dev/null || true
 
+          # 8G Swap：aarch64 工具链/内核编译需要
           sudo swapoff -a 2>/dev/null || true
           sudo rm -f /swapfile
           sudo fallocate -l 8G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile && sudo swapon /swapfile
 
+          # --- 安装编译依赖 ---
           sudo -E apt-get -yqq update
           sudo -E apt-get -yqq install build-essential clang llvm dwarves \
             libssl-dev libelf-dev bc flex bison python3 python3-distutils \
             xz-utils tar unzip zip zstd dos2unix ccache gettext \
             rsync file wget curl git subversion 2>/dev/null || true
 
+          # MT7916 NPU 固件 TDMA_RETRY_DEDUP：tdma_retry.py 需裸机 RV32 GCC 编译过滤 trampoline
           sudo -E apt-get -yqq install gcc-riscv64-unknown-elf 2>/dev/null || \
             echo "::warning::gcc-riscv64-unknown-elf 未安装，TDMA_RETRY_DEDUP 固件包会编译失败"
           riscv64-unknown-elf-gcc --version 2>/dev/null | head -1 || true
 
+          # 优先用入仓脚本，避免 curl|bash 的供应链风险
           if [ -x "$GITHUB_WORKSPACE/scripts/init_build_environment.sh" ]; then
             bash "$GITHUB_WORKSPACE/scripts/init_build_environment.sh" || true
           else
@@ -303,6 +323,8 @@ jobs:
           sudo -E apt-get -yqq clean
           sudo -E timedatectl set-timezone "$TZ"
 
+          # BUILD_ROOT 必须是 workflow 级静态值：写成 GITHUB_ENV 后，
+          # cache 的 path 里 ${{ env.BUILD_ROOT }} 会解析成空串，dl 缓存全部 miss。
           sudo mkdir -p /workdir
           sudo chown "$USER":"$USER" /workdir
 
@@ -316,14 +338,19 @@ jobs:
           git clone "$REPO_URL" -b "$REPO_BRANCH" --single-branch --depth=1 openwrt
           ln -sf "$BUILD_ROOT/openwrt" "$GITHUB_WORKSPACE/openwrt"
 
+          # 输入为空时回退默认值，别让 diy-part2.sh 拿到空串
           echo "FW_AUTHOR=${FW_AUTHOR:-qwe}" >> "$GITHUB_ENV"
+
           echo "OPT_CRYPTO_ARM64CE=${OPT_CRYPTO_ARM64CE}" >> "$GITHUB_ENV"
           echo "OPT_CRYPTO_CHACHA=${OPT_CRYPTO_CHACHA}" >> "$GITHUB_ENV"
           echo "OPT_CRYPTO_EIP93=${OPT_CRYPTO_EIP93}" >> "$GITHUB_ENV"
 
           cd openwrt && echo "commit: $(git rev-parse --short HEAD)"
+          # 先建空目录：actions/cache 遇到不存在的 path 会跳过该条目
           mkdir -p .ccache
 
+      # 缓存 key = ponwrt-<源站>-<分支>-<SoC>-<上游提交号>
+      # 机型不进前缀，同一 SoC 共用一份 host/toolchain 缓存。
       - name: Compute cache key
         id: cache-key
         run: |
@@ -332,8 +359,12 @@ jobs:
           dos2unix "$S" 2>/dev/null || true
           chmod +x "$S"
           bash "$S" key "$CACHE_ROOT"
+
+          # dl key 统一 slug：SOURCE 带 `/`，写法不一致会让按前缀批量清理漏掉
           echo "SOURCE_SLUG=$(printf '%s' "${SOURCE:-unknown}" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_ENV"
 
+      # 恢复构建缓存：restore-keys 用前缀+"-"回退，提交号变了也能命中上一代。
+      # ⚠ 只缓存 host*/tool*，不缓存 target-*（固件包产物每轮都要重来）。
       - name: Restore build cache
         id: cache-restore
         if: env.IGNORE_CACHE != 'true'
@@ -346,6 +377,7 @@ jobs:
             ${{ env.CACHE_ROOT }}/staging_dir/host*
             ${{ env.CACHE_ROOT }}/staging_dir/tool*
 
+      # Release 备份通道：actions/cache 7 天无访问即回收，仓库停摆就靠它兜底
       - name: Restore cache from Release backup
         id: release-restore
         if: >-
@@ -365,6 +397,7 @@ jobs:
             exit 0
           fi
 
+          # 该前缀下最新的一份；没有就认命
           ASSET=$(gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" \
                     --json assets -q '.assets[] | "\(.createdAt) \(.name)"' 2>/dev/null \
                   | grep " ${PREFIX}-" | sort -r | head -1 | awk '{print $2}')
@@ -387,6 +420,7 @@ jobs:
           if bash "$GITHUB_WORKSPACE/scripts/pwrt-cache.sh" unpack "$CACHE_ROOT" "./$ASSET"; then
             rm -f "./$ASSET"
             echo "restored=true" >> "$GITHUB_OUTPUT"
+            # 资产名去掉 .tzst 等于本次 key，才算「这份缓存就是当前提交编的」
             echo "restored_key=${ASSET%.tzst}" >> "$GITHUB_OUTPUT"
             echo "✅ 已从 Release 备份恢复: $ASSET"
           else
@@ -395,6 +429,8 @@ jobs:
             echo "::warning::解压 $ASSET 失败，走真编译"
           fi
 
+      # 恢复后让 make 认账：刷新非 target 戳 + 写 tmp/.build。
+      # 漏了这步 make 会重编工具链，日志却显示 Cache restored —— 假命中。
       - name: Prepare restored build cache
         if: >-
           env.IGNORE_CACHE != 'true'
@@ -402,6 +438,7 @@ jobs:
               || steps.release-restore.outputs.restored == 'true')
         env:
           RESTORED_FROM: ${{ steps.cache-restore.outputs.cache-matched-key || format('Release:{0}', steps.release-restore.outputs.restored_key) }}
+          # 精确命中 = 缓存就是这个提交编的；前缀回退 / 旧代都不算，必须重编
           CACHE_EXACT: ${{ (steps.cache-restore.outputs.cache-hit == 'true' || (steps.release-restore.outputs.restored_key != '' && steps.release-restore.outputs.restored_key == steps.cache-key.outputs.key)) && 'true' || 'false' }}
         run: |
           cd "$CACHE_ROOT"
@@ -415,7 +452,8 @@ jobs:
         if: ${{ env.PRIVATE_REPO != 'none' && (env.PROFILE == 'h3c_hm2004-du' || github.event.inputs.profile == 'h3c_hm2004-du') }}
         run: |
           NEED=false
-          probe() {
+          # 状态词走 stdout 给调用方捕获，人读的提示走 stderr（否则会被 $( ) 吃掉）
+          probe() {  # probe <owner/repo> <branch> → stdout: public|private
             local repo="$1" br="$2"
             if git ls-remote --exit-code --heads "https://github.com/${repo}" \
                  "refs/heads/${br}" >/dev/null 2>&1; then
@@ -426,6 +464,7 @@ jobs:
               echo "private"
             fi
           }
+
           echo "=== FTTR 仓库可见性探测（匿名）==="
           R1=$(probe "${PRIVATE_REPO}" "${PRIVATE_REPO_BRANCH}")
           R2=$(probe "${FTTR_LUCI_REPO}" "${FTTR_LUCI_BRANCH}")
@@ -437,10 +476,11 @@ jobs:
           echo "backend=$R1" >> "$GITHUB_OUTPUT"
           echo "luci=$R2" >> "$GITHUB_OUTPUT"
 
+          # 只把私有仓库加进令牌白名单：列了 App 未安装的仓库（哪怕公开）会直接 422
           TOKEN_REPOS=""
-          add_repo() {
+          add_repo() {  # add_repo <public|private> <owner/repo>
             [ "$1" = "private" ] || return 0
-            local name="${2#*/}"
+            local name="${2#*/}"   # 去掉 owner/ 前缀，只留仓库名
             if [ -z "$TOKEN_REPOS" ]; then TOKEN_REPOS="$name"; else TOKEN_REPOS="$TOKEN_REPOS,$name"; fi
           }
           add_repo "$R1" "${PRIVATE_REPO}"
@@ -461,6 +501,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
+
           app-id: ${{ secrets.PRIVATE_SOURCE_APP_ID }}
           client-id: ${{ secrets.PRIVATE_SOURCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.PRIVATE_SOURCE_APP_PRIVATE_KEY }}
@@ -482,149 +523,80 @@ jobs:
           SEC_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
           SEC_TOKEN_LEGACY: ${{ secrets.FTTR_TOKEN }}
         run: |
+          # 本次不拉私有仓库：关掉 FTTR 全家桶（开关支持环境变量覆盖）
           if [ "${PRIVATE_REPO}" = "none" ]; then
             echo "ADD_FTTR=false" >> "$GITHUB_ENV"
             echo "⚠ PRIVATE_REPO=none —— 跳过私有仓库，kmod-h3c-fmcs / openwrt-fttr / h3c-fmcs-firmware / luci-app-fttr 都不会编进固件"
             exit 0
           fi
+
+          # 只有 HM2004-DU 会拉私库（diy-part1.sh 的 FTTR_PROFILE 判定）
           if [ "${PROFILE}" != "h3c_hm2004-du" ]; then
             echo "ℹ PROFILE=${PROFILE} —— 不涉及 FTTR 私库，跳过凭证注入"
             exit 0
           fi
+
+          # 探测已认定两个仓库都能匿名读 → 一个凭证都不注入
           if [ "${{ steps.probe.outputs.need_token }}" != "true" ]; then
             echo "✅ 探测结论：${PRIVATE_REPO} / ${FTTR_LUCI_REPO} 均可匿名访问（公开仓库），不注入任何凭证"
             exit 0
           fi
 
+          # 日志脱敏：URL 里的 user:token@ 一律替换成 ***@
           sanitize() { sed -E 's#://[^@/]+@#://***@#g'; }
 
+          # 1) 选凭证：App 安装令牌 > PAT Secret
           if [ -n "${APP_TOKEN}" ]; then
             TOKEN="${APP_TOKEN}"; SRC="GitHub App 安装令牌"
           elif [ "${HAS_APP_CREDS}" = "true" ] && [ "${{ steps.probe.outputs.need_token }}" = "true" ]; then
             echo "::warning::App 凭证已配置，但令牌申请失败（见上一步日志）。"
+            echo "  最常见原因：App 的 Install App → Only select repositories 里没勾上探测判定为私有的仓库，"
+            echo "  或 repositories 白名单混进了未安装的仓库（HTTP 422）。回退到 PAT。"
           elif [ -n "${SEC_TOKEN}" ]; then
             TOKEN="${SEC_TOKEN}"; SRC="Secret PRIVATE_REPO_TOKEN"
           elif [ -n "${SEC_TOKEN_LEGACY}" ]; then
             TOKEN="${SEC_TOKEN_LEGACY}"; SRC="Secret FTTR_TOKEN（旧名）"
           else
             echo "::error::探测到私有仓库，但没有任何可用凭证（GitHub App / PRIVATE_REPO_TOKEN / FTTR_TOKEN 全空）。"
+            echo "  推荐：Secrets 配 PRIVATE_SOURCE_APP_ID + PRIVATE_SOURCE_APP_PRIVATE_KEY"
+            echo "        （GitHub App 装到下面标为 private 的仓库，Permissions → Contents: Read-only）"
+            echo "  回退：Secrets 配 PRIVATE_REPO_TOKEN（PAT，需对私有仓库有 Contents 读权限）"
             exit 1
           fi
           echo "::add-mask::$TOKEN"
           echo "ℹ 凭证来源：$SRC"
 
+          # 令牌落到一个 600 的文件里给 askpass 读：不进 git config、不进命令行
           TOKEN_FILE="$RUNNER_TEMP/gh_token"
           printf '%s' "$TOKEN" > "$TOKEN_FILE"
           chmod 600 "$TOKEN_FILE"
+
+          # ⚠ GITHUB_ENV 只对后续步骤生效，本步骤必须自己 export 一份，
+          # 否则 askpass 拿到空路径，报 "unable to read askpass response"。
           export GH_TOKEN_FILE="$TOKEN_FILE"
           export GIT_ASKPASS="${GIT_ASKPASS:-$RUNNER_TEMP/git-askpass}"
           echo "GH_TOKEN_FILE=$TOKEN_FILE" >> "$GITHUB_ENV"
 
-          if ! ASK=$(GIT_ASKPASS="$GIT_ASKPASS" "$GIT_ASKPASS" "Password for 'https://github.com':" 2>/dev/null) || [ -z "$ASK" ]; then
-            echo "::error::askpass 自检失败：拿不到令牌"
+          # 自检：直接问一次 askpass，拿不到令牌就别往下跑（省得git 报黑盒错误）
+          if ! ASK=$(GIT_ASKPASS="$GIT_ASKPASS" "$GIT_ASKPASS" "Password for 'https://github.com':" 2>/dev/null) \
+               || [ -z "$ASK" ]; then
+            echo "::error::askpass 自检失败：拿不到令牌（令牌文件为空？askpass 脚本没可执行位？）"
             exit 1
           fi
           echo "  askpass 自检通过（令牌长度 ${#ASK}，值不打印）"
 
+          # checkout 注入的 extraheader 会盖掉 askpass，双保险清掉
           git config --global --unset-all http.https://github.com/.extraheader 2>/dev/null || true
           git config --local  --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
+          # 只复检探测判定为私有的仓库：公开的带令牌也能过，但会掩盖配置问题
           FAIL=0
           for pair in "${{ steps.probe.outputs.backend }}:${PRIVATE_REPO}:${PRIVATE_REPO_BRANCH}" \
                       "${{ steps.probe.outputs.luci }}:${FTTR_LUCI_REPO}:${FTTR_LUCI_BRANCH}"; do
-            vis="${pair%%:*}"; rest="${pair#*:}"
-            repo="${rest%%:*}"; br="${rest#*:}"
+            vis="${pair%%:*}";     rest="${pair#*:}"
+            repo="${rest%%:*}";    br="${rest#*:}"
             [ "$vis" = "private" ] || continue
-            if ERR=$(git ls-remote --exit-code --heads "https://github.com/${repo}" "refs/heads/${br}" 2>&1); then
-              echo "✅ 凭证可用：${repo} (分支 ${br})"
-              continue
-            fi
-            FAIL=1
-            echo "::error::仓库 ${repo} 的分支 ${br} 带凭证访问失败"
-            echo "--- git 原始错误（已脱敏）---"
-            printf '%s\n' "$ERR" | sanitize
-            CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${repo}")
-            echo "--- API /repos/${repo} → HTTP $CODE ---"
-          done
-          exit "$FAIL"
 
-      - name: Restore dl cache
-        id: dl-restore
-        if: env.USE_DL_CACHE == 'true'
-        uses: actions/cache/restore@v5
-        continue-on-error: true
-        with:
-          path: /workdir/openwrt/dl
-          key: ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ github.event.inputs.branch || 'master' }}-${{ steps.resolve.outputs.week }}
-          restore-keys: |
-            ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ github.event.inputs.branch || 'master' }}-
-            ponwrt-dl-${{ env.SOURCE }}-${{ github.event.inputs.branch || 'master' }}-
-
-      - name: Update & install feeds
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          if [ -n "${FEEDS_CONF}" ] && [ -e "$GITHUB_WORKSPACE/${FEEDS_CONF}" ]; then
-            cp "$GITHUB_WORKSPACE/${FEEDS_CONF}" feeds.conf.default
-          fi
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-
-      - name: Pull optional plugins (diy-part1.sh)
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          chmod +x "$GITHUB_WORKSPACE/$DIY_P1_SH"
-          "$GITHUB_WORKSPACE/$DIY_P1_SH"
-
-      - name: Relax cargo offline flags
-        continue-on-error: true
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          S="$GITHUB_WORKSPACE/scripts/patch-cargo-offline.sh"
-          [ -f "$S" ] || { echo "::warning::缺 $S，跳过"; exit 0; }
-          dos2unix "$S" 2>/dev/null || true
-          bash "$S" "$BUILD_ROOT/openwrt"
-
-      - name: Load custom configuration
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          [ -e "$GITHUB_WORKSPACE/files" ] && cp -r "$GITHUB_WORKSPACE/files" files
-
-          [ -d files/sbin ] && chmod +x files/sbin/* 2>/dev/null
-          [ -d files/etc/uci-defaults ] && chmod +x files/etc/uci-defaults/* 2>/dev/null
-
-          if [ -e "$GITHUB_WORKSPACE/${CONFIG_FILE}" ]; then
-            cat "$GITHUB_WORKSPACE/${CONFIG_FILE}" >> .config
-            echo "✅ 已追加机型配置: ${CONFIG_FILE}"
-          elif [ -e "$GITHUB_WORKSPACE/configs/${SOC}.config" ]; then
-            cat "$GITHUB_WORKSPACE/configs/${SOC}.config" >> .config
-            echo "✅ 已追加 SoC 通用配置"
-          else
-            echo "::error::找不到机型配置 ${CONFIG_FILE}"
-            exit 1
-          fi
-
-      - name: Apply device profile
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          if [ "${PROFILE}" = "all" ]; then
-            echo "全机型编译，不做裁剪"
-          else
-            sed -i '/CONFIG_TARGET_DEVICE_/d; /^CONFIG_TARGET_MULTI_PROFILE=/d' .config
-            {
-              echo "CONFIG_TARGET_MULTI_PROFILE=y"
-              echo "CONFIG_TARGET_DEVICE_airoha_${SOC}_DEVICE_${PROFILE}=y"
-              echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_${SOC}_DEVICE_${PROFILE}=\"\""
-            } >> .config
-            echo "已裁剪为: CONFIG_TARGET_DEVICE_airoha_${SOC}_DEVICE_${PROFILE}=y"
-          fi
-
-      # --- 新增：执行 diy-part3.sh 注入扩展插件与 Docker ---
-      - name: Apply customizations (diy-part3.sh)
-        run: |
-          cd "$BUILD_ROOT/openwrt"
-          chmod +x "$GITHUB_WORKSPACE/diy-part3.sh"
-          INSTALL_PLUGINS="$INSTALL_PLUGINS" \
-          INSTALL_CARBON="$INSTALL_CARBON" \
-          DOCKER_KERNEL_ENABLED="$DOCKER_KERNEL_ENABLED" \
-          DOCKER_APPS_ENABLED="$DOCKER_APPS_ENABLED" \
-          PROFILE="$PRO
+            if ERR=$(git ls-remote --exit-code --heads "https://github.com/${repo}" \
+                       "refs/heads/${br}" 2>&1); then
+              echo "✅ 凭证可用：${repo} (分支 ${br
