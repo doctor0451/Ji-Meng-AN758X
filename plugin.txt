@@ -9,7 +9,7 @@ adguardhome
 插件：
 htop
 iperf3
-dhrystone
+#dhrystone
 coremark
 btop
 usteer
