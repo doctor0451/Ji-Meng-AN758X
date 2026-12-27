@@ -206,7 +206,7 @@ on:
       docker_apps:
         description: '启用 Docker 用户态软件（含 docker CLI + docker-compose，默认：是）'
         required: true
-        default: 'true'
+        default: 'false'
         type: choice
         options:
           - 'true'
