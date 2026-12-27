@@ -43,7 +43,6 @@ echo "配置：INSTALL_PLUGINS=$INSTALL_PLUGINS CARBON=$INSTALL_CARBON DOCKER_KE
 cfg_enable() {
   local sym="$1"
   [ -f .config ] || return 0
-  # 删掉已有的 =y / =m / is not set 行，再追加
   sed -i "/^${sym}=/d; /^# ${sym} is not set/d" .config
   echo "${sym}=y" >> .config
 }
@@ -57,28 +56,69 @@ cfg_disable() {
 
 # ---------------------------------------------------------
 # 1. plugin.txt 插件清单
-#    格式：每行一个包名（CONFIG_PACKAGE_<名>=y），# 开头为注释
-#    文件位置：仓库根 plugin.txt（可选）
+#    格式：支持分类标题（含 "：" 的行跳过），每行一个包名
+#    luci 段的包名自动补全 luci-app- 前缀
 # ---------------------------------------------------------
 if [ "$INSTALL_PLUGINS" = "true" ]; then
   PLUGIN_FILE="$REPO_DIR/plugin.txt"
   if [ -f "$PLUGIN_FILE" ]; then
     echo "--- 读取 plugin.txt（$PLUGIN_FILE）---"
+    current_section=""
     while IFS= read -r line || [ -n "$line" ]; do
       # 去掉行尾注释与空白
       line="${line%%#*}"
       line="$(printf '%s' "$line" | tr -d '[:space:]')"
       [ -n "$line" ] || continue
-      # 允许直接写 CONFIG_PACKAGE_xxx 或裸包名
+
+      # 分类标题行（含中文冒号或英文冒号）：记录当前段，跳过
       case "$line" in
-        CONFIG_PACKAGE_*) sym="$line" ;;
-        *)                 sym="CONFIG_PACKAGE_${line}" ;;
+        *：*|*:)
+          case "$line" in
+            *luci*|*LuCI*) current_section="luci" ;;
+            *主题*|*theme*) current_section="theme" ;;
+            *) current_section="plugin" ;;
+          esac
+          echo "  [分类] $line"
+          continue
+          ;;
       esac
+
+      # 确定包名
+      sym=""
+      case "$current_section" in
+        luci)
+          # luci 段：若未带 luci-app- 前缀，自动补全
+          case "$line" in
+            luci-app-*|luci-theme-*|luci-i18n-*) sym="$line" ;;
+            *) sym="luci-app-${line}" ;;
+          esac
+          ;;
+        theme)
+          case "$line" in
+            luci-theme-*) sym="$line" ;;
+            *) sym="luci-theme-${line}" ;;
+          esac
+          ;;
+        *)
+          # 插件段：直接作为包名，或带 CONFIG_PACKAGE_ 前缀
+          case "$line" in
+            CONFIG_PACKAGE_*) sym="$line" ;;
+            *) sym="CONFIG_PACKAGE_${line}" ;;
+          esac
+          ;;
+      esac
+
+      # 统一加 CONFIG_PACKAGE_ 前缀（若尚未加）
+      case "$sym" in
+        CONFIG_PACKAGE_*) ;;
+        *) sym="CONFIG_PACKAGE_${sym}" ;;
+      esac
+
       cfg_enable "$sym"
       echo "  ✅ 启用 $sym"
     done < "$PLUGIN_FILE"
   else
-    echo "::warning::未找到 $PLUGIN_FILE，跳过 plugin.txt 插件注入（请确认仓库根存在 plugin.txt）"
+    echo "::warning::未找到 $PLUGIN_FILE，跳过 plugin.txt 插件注入"
   fi
 else
   echo "INSTALL_PLUGINS=false，跳过 plugin.txt"
@@ -86,7 +126,7 @@ fi
 
 # ---------------------------------------------------------
 # 2. luci-theme-carbon 主题
-#    源：mrjoechen/luci-theme-carbon（若不存在则 warning）
+#    源：mrjoechen/luci-theme-carbon（根目录直接有 Makefile）
 # ---------------------------------------------------------
 if [ "$INSTALL_CARBON" = "true" ]; then
   CARBON_DIR="$PKG_DIR/luci-theme-carbon"
@@ -96,7 +136,7 @@ if [ "$INSTALL_CARBON" = "true" ]; then
     echo "--- 拉取 luci-theme-carbon（mrjoechen/luci-theme-carbon）---"
     TMP="$(mktemp -d)/carbon"
     if git clone --depth 1 https://github.com/mrjoechen/luci-theme-carbon "$TMP" 2>&1 | tail -3; then
-      # 仓库可能是 monorepo，包在子目录；探测
+      # 该仓库根目录直接是包结构（Makefile 在根）
       if [ -f "$TMP/Makefile" ]; then
         rm -rf "$CARBON_DIR"
         cp -a "$TMP" "$CARBON_DIR"
@@ -123,13 +163,9 @@ fi
 
 # ---------------------------------------------------------
 # 3. Docker 内核支持
-#    通过内核符号与 kmod 包启用容器所需特性。
-#    注意：这些符号是否被 Kconfig 接受取决于内核版本/target；
-#    不被接受时 defconfig 会剔除，属正常，不阻断构建。
 # ---------------------------------------------------------
 if [ "$DOCKER_KERNEL_ENABLED" = "true" ]; then
   echo "--- 启用 Docker 内核支持 ---"
-  # 内核配置：写入 target 的 config-6.x（不是 .config，CONFIG_KERNEL_* 无效）
   KERNEL_FIX="
 CONFIG_CGROUPS=y
 CONFIG_CGROUP_NS=y
@@ -170,23 +206,16 @@ CONFIG_DEVPTS_MULTIPLE_INSTANCES=y
     done <<< "$KERNEL_FIX"
   done
 
-  # 包符号（kmod 与 docker 本体）—— 存在才启用，不存在 defconfig 会剔除
   for p in \
     kmod-docker \
     kmod-veth \
     kmod-br-netfilter \
     kmod-nf-nat \
     kmod-nf-conntrack \
-    kmod-ipt-nat \
-    dockerd \
-    docker \
-    containerd \
-    runc \
-    tini \
-    docker-compose ; do
+    kmod-ipt-nat ; do
     cfg_enable "CONFIG_PACKAGE_${p}"
   done
-  echo "✅ Docker 内核/包符号已写入（不存在的会被 defconfig 剔除）"
+  echo "✅ Docker 内核 kmod 符号已写入（不存在的会被 defconfig 剔除）"
 else
   echo "DOCKER_KERNEL_ENABLED=false，跳过 Docker 内核支持"
 fi
