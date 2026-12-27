@@ -2,7 +2,7 @@
 # ================================================================
 # diy-part3.sh —— 扩展插件 / 主题 / Docker 注入
 # 运行目录: ponwrt 源码根（feeds 装完、diy-part1/2 之间、defconfig 之前）
-# 由 my-build-ponwrt.yml / My-Build-PonWrt-all.yml 的
+# 由 My-Build-PonWrt.yml / My-Build-PonWrt-all.yml 的
 #   "Apply customizations (diy-part3.sh)" 步骤调用
 #
 # 环境变量（由 workflow 注入，均可缺省）：
@@ -63,7 +63,7 @@ cfg_disable() {
 if [ "$INSTALL_PLUGINS" = "true" ]; then
   PLUGIN_FILE="$REPO_DIR/plugin.txt"
   if [ -f "$PLUGIN_FILE" ]; then
-    echo "--- 读取 plugin.txt ---"
+    echo "--- 读取 plugin.txt（$PLUGIN_FILE）---"
     while IFS= read -r line || [ -n "$line" ]; do
       # 去掉行尾注释与空白
       line="${line%%#*}"
@@ -78,7 +78,7 @@ if [ "$INSTALL_PLUGINS" = "true" ]; then
       echo "  ✅ 启用 $sym"
     done < "$PLUGIN_FILE"
   else
-    echo "::warning::未找到 $PLUGIN_FILE，跳过 plugin.txt 插件注入"
+    echo "::warning::未找到 $PLUGIN_FILE，跳过 plugin.txt 插件注入（请确认仓库根存在 plugin.txt）"
   fi
 else
   echo "INSTALL_PLUGINS=false，跳过 plugin.txt"
@@ -86,16 +86,16 @@ fi
 
 # ---------------------------------------------------------
 # 2. luci-theme-carbon 主题
-#    源：LazuliKao/luci-theme-carbon（若不存在则 warning）
+#    源：mrjoechen/luci-theme-carbon（若不存在则 warning）
 # ---------------------------------------------------------
 if [ "$INSTALL_CARBON" = "true" ]; then
   CARBON_DIR="$PKG_DIR/luci-theme-carbon"
   if [ -d "$CARBON_DIR" ] && [ -f "$CARBON_DIR/Makefile" ]; then
     echo "已存在，跳过: $CARBON_DIR"
   else
-    echo "--- 拉取 luci-theme-carbon ---"
+    echo "--- 拉取 luci-theme-carbon（mrjoechen/luci-theme-carbon）---"
     TMP="$(mktemp -d)/carbon"
-    if git clone --depth 1 https://github.com/LazuliKao/luci-theme-carbon "$TMP" 2>&1 | tail -3; then
+    if git clone --depth 1 https://github.com/mrjoechen/luci-theme-carbon "$TMP" 2>&1 | tail -3; then
       # 仓库可能是 monorepo，包在子目录；探测
       if [ -f "$TMP/Makefile" ]; then
         rm -rf "$CARBON_DIR"
