@@ -51,7 +51,7 @@ env:
   INSTALL_PLUGINS: ${{ github.event.inputs.install_plugins || 'true' }}
   INSTALL_CARBON: ${{ github.event.inputs.install_carbon || 'true' }}
   DOCKER_KERNEL_ENABLED: ${{ github.event.inputs.docker_kernel || 'true' }}
-  DOCKER_APPS_ENABLED: ${{ github.event.inputs.docker_apps || 'false' }}
+  DOCKER_APPS_ENABLED: ${{ github.event.inputs.docker_apps || 'true' }}
 
 on:
   repository_dispatch:
@@ -212,9 +212,9 @@ on:
           - 'true'
           - 'false'
       docker_apps:
-        description: '启用 Docker 用户态软件（默认：否）'
+        description: '启用 Docker 用户态软件（含 docker CLI + docker-compose，默认：是）'
         required: true
-        default: 'false'
+        default: 'true'
         type: choice
         options:
           - 'true'
