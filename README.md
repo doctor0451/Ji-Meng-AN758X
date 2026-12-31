@@ -27,7 +27,6 @@
 | `diy-part1.sh` | feeds 装完后拉取 / 拷贝可选包到 `package/custom`，重建包索引 |
 | `diy-part2.sh` | 时区、5G 无线、概览页 CPU 行、固件版本后缀、加密可选包 |
 | `files/` | 覆盖进源码树的 `/sbin/cpuusage`、`/sbin/tempinfo` 与 `uci-defaults` 脚本 |
-| `packages/` | 随仓库携带的 `xxeasymesh` 2.0.3 与 `luci-app-xxeasymesh`（aarch64 预编译，无源码仓） |
 | `scripts/` | 缓存、defconfig、host/Rust 预编译、cargo 补丁、LuCI 补丁、凭证 askpass 等 |
 
 ## 快速开始
@@ -53,7 +52,7 @@
 | `cache-clean.yml` | 手动 / 每周一 04:20 UTC | `rollover` / `backup` / `prefix` / `all` / `runs` 五种清理模式 |
 | `test-private-repo.yml` | 手动 | 不编译，专门验证 FTTR 仓库「匿名探测 → 取令牌 → 注入 → 真实 clone → 包结构断言」链路 |
 
-`cache-clean.yml` 的模式：`rollover` 每族只留最新一代（含 dl）；`backup` 只清 Release 旧备份；`prefix` 删指定前缀；`all` 连 Release 备份一起删；`runs` 清构建历史（`workflow`、`keep_runs`、`cancel_running`），定时任务固定走 `rollover`。
+`cache-clean.yml` 的模式：`rollover` 每族只留最新一代（含 dl、ccache 滚动缓存）；`backup` 只清 Release 旧备份；`prefix` 删指定前缀；`all` 连 Release 备份一起删；`runs` 清构建历史（`workflow`、`keep_runs`、`cancel_running`），定时任务固定走 `rollover`。
 
 ## 构建输入
 
@@ -99,16 +98,18 @@
 
 `diy-part1.sh` 负责把包放进 `package/custom` 并重建索引（`make prepare-tmpinfo`），**是否编进固件由 `configs/<profile>.config` 里的 `CONFIG_PACKAGE_xxx=y` 决定**。脚本头部明确要求改两处：关开关时同步把对应配置行删掉或改成 `# ... is not set`；只改脚本，`defconfig` 会静默剔除 `=y`；只改配置，会白 clone 一个仓库。
 
-默认 `true` 的开关：`ADD_AIROHA_NPU`、`ADD_LUCI_APP`、`ADD_PASSWALL`、`ADD_OPENCLASH`（⚠ 拖 Ruby/Rust，编译极慢）、`ADD_MOSDNS`、`ADD_LUCKY`、`ADD_TAILSCALE`、`ADD_OPENLIST`、`ADD_SMARTDNS`、`ADD_EASYTIER`、`ADD_POWEROFF`、`ADD_OWQ_WOL`、`ADD_WATCHDOG`、`ADD_TASKPLAN`、`ADD_OAF`、`ADD_XXEASYMESH`，以及 FTTR 系列。
+默认 `true` 的开关：`ADD_AIROHA_NPU`、`ADD_LUCI_APP`、`ADD_PASSWALL`、`ADD_OPENCLASH`（⚠ 拖 Ruby/Rust，编译极慢）、`ADD_MOSDNS`、`ADD_LUCKY`、`ADD_TAILSCALE`、`ADD_OPENLIST`、`ADD_SMARTDNS`、`ADD_EASYTIER`、`ADD_POWEROFF`、`ADD_OWQ_WOL`、`ADD_WATCHDOG`、`ADD_TASKPLAN`、`ADD_OAF`、`ADD_ZMESH`、`ADD_ZMESH_AGENT`，以及 FTTR 系列。
 
 默认 `false`：`ADD_FLUENT` / `ADD_FLUENT_LITE` / `ADD_FLUENT_DASH`（Fluent 主题三选一，lite 与 fluent 互斥）。
 
-当前 12 份 config 里实际 `=y` 的通用第三方包只有：`luci-app-airoha-npu`、`luci-app-pon-status`、`luci-app-natmode`、`luci-app-igmpproxy`、`xxeasymesh`、`luci-app-xxeasymesh`；`luci-app-ledpanel` 仅 AN4475-G2，`luci-app-fttr-bootsel` 仅 HM2004-DU。PassWall / OpenClash / DNS / VPN 等可选插件在配置第 19 节默认注释，`Validate configuration` 对 `luci-app-passwall` / `xray-core` / `sing-box` 未启用只给 warning。
+ZMesh 相关包由 `diy-part1.sh` 从 [xxxpush/xxmesh](https://github.com/xxxpush/xxmesh)（`zmesh/` + `luci-app-zmesh/`）与 [xxxpush/xxmesh-agent](https://github.com/xxxpush/xxmesh-agent)（`zmesh-agent/`）拉取到 `package/custom`；12 份 config 均已启用 `zmeshd-ir`、`zmeshd`、`zmesh-ctl`、`luci-app-zmesh` 与 `zmesh-agent`（Agent 走标准 OpenWrt 后端 `CONFIG_ZMESH_AGENT_MOD_ZWRT=y`，不编入 QWRT 兼容层）。
+
+当前 12 份 config 里实际 `=y` 的通用第三方包只有：`luci-app-airoha-npu`、`luci-app-pon-status`、`luci-app-natmode`、`luci-app-igmpproxy`、`zmeshd-ir`、`zmeshd`、`zmesh-ctl`、`luci-app-zmesh`、`zmesh-agent`；`luci-app-ledpanel` 仅 AN4475-G2，`luci-app-fttr-bootsel` 仅 HM2004-DU。PassWall / OpenClash / DNS / VPN 等可选插件在配置第 19 节默认注释，`Validate configuration` 对 `luci-app-passwall` / `xray-core` / `sing-box` 未启用只给 warning。
 
 
 ## 构建流程与校验
 
-主流程主要步骤：释放磁盘 + 8G swap → clone 源码 → 计算缓存 key → 恢复缓存（`actions/cache` → Release 备份）→ FTTR 可见性探测 / 凭证 → `feeds update/install` → `diy-part1.sh` → cargo 补丁 → 加载 `configs/<profile>.config` → 裁剪设备 profile → `diy-part2.sh` → host/Rust 预编译 → **Validate configuration** → 工具链补编 → `make download` → `make` 编译 → 存缓存 → 给 sysupgrade 加时间戳 → 上传 Artifact / 发布 Release。
+主流程主要步骤：释放磁盘 + 8G swap → clone 源码 → 计算缓存 key → 恢复缓存（构建缓存 → ccache 滚动缓存 → Release 备份）→ FTTR 可见性探测 / 凭证 → `feeds update/install` → `diy-part1.sh` → cargo 补丁 → 加载 `configs/<profile>.config` → 裁剪设备 profile → `diy-part2.sh` → host/Rust 预编译 → **Validate configuration** → 工具链补编 → `make download` → `make` 编译 → 存缓存 → 给 sysupgrade 加时间戳 → 上传 Artifact / 发布 Release。
 
 `Validate configuration` 不只是 `make defconfig`：`scripts/defconfig.sh` 保证失败不被管道吞掉（失败打印尾部 60 行 + 汇总 `WARNING:`），随后硬校验 PON 关键包（`kmod-airoha-xpon`、`kmod-airoha-pon-frontend`、`airoha-pond`、`airoha-ponctl`、`luci-app-pon`）、四个状态插件、AN4475-G2 的 `luci-app-ledpanel`、`DEVICE_PACKAGES` 闭环（含 `-pkg` 减项处理），并对代理插件、中文包、加密符号、机型名做复核。编译失败时会收集 `build.log`、子目录 `openwrt-logs/**/compile.txt`、`install.log`、Rust 报告，写进 Summary 与 `build-logs-*` artifact（保留 14 天）。
 
@@ -117,21 +118,26 @@
 
 ## 构建缓存
 
-移植自 [VIKINGYFY/OpenWRT-CI](https://github.com/VIKINGYFY/OpenWRT-CI)，由 `scripts/pwrt-cache.sh` 统一实现 `key` / `prefix` / `prepare` / `freeze` / `rollover` / `pack` / `unpack` / `status`。
+缓存口径参考 [Actions-ZWRT-ZX2791XX](https://github.com/qwe-qaq/Actions-ZWRT-ZX2791XX)，原始思路来自 [VIKINGYFY/OpenWRT-CI](https://github.com/VIKINGYFY/OpenWRT-CI)，由 `scripts/pwrt-cache.sh` 统一实现 `key` / `prefix` / `prepare` / `freeze` / `rollover` / `pack` / `unpack` / `status`。
 
-缓存三个目录：`.ccache`、`staging_dir/host*`、`staging_dir/tool*`；`target-*` 不缓存，固件包每轮重编。工作流里 `USE_CCACHE=false`（可改），`dl` 源码包另有一条按周滚动的 `ponwrt-dl-<源站 slug>-<分支>-<YYYYWW>` 缓存，只在 `make download` 成功后、编译前保存。
+缓存分两条线：
+
+- **构建缓存**：`staging_dir/host*`、`staging_dir/tool*`（`target-*` 不缓存，固件包每轮重编）。
+- **ccache 滚动缓存**：`.ccache` 单独一条，`USE_CCACHE=true`（默认开，上限 `CCACHE_MAXSIZE=2G`）；对象逐轮累计，每轮编译成功存一份新 key，恢复时按前缀取最新一份，旧代由 `rollover` 清理。
+- `dl` 源码包另有一条按周滚动的 `ponwrt-dl-<源站 slug>-<分支>-<YYYYWW>` 缓存，只在 `make download` 成功后、编译前保存。
 
 | 项 | 规则 |
 |---|---|
 | 前缀 | `ponwrt-<源站>-<分支>-<SoC>-<prebuilt\|source>` |
-| 完整 key | 前缀 + 上游 40 位提交号；`restore-keys` 用前缀 `-` 回退 |
+| 构建缓存 key | 前缀 + 40 位工具链指纹（`tools/`、`toolchain/`、`include/`、`scripts/`、`rules.mk`、`Makefile`、`feeds.conf.default` 的 git 树哈希），与上游提交号解耦：上游只改 `target/`、`package/` 时不换 key，工具链缓存照常精确命中；`restore-keys` 先试 `<key>-early`，再按前缀 `-` 回退 |
+| ccache 滚动 key | `ponwrt-ccache-<源站>-<分支>-<SoC>-<prebuilt\|source>-<run_id>-<attempt>`；恢复按 `ponwrt-ccache-<...>-` 前缀取最新 |
 | 不入 key | 机型、`.config`、diy 脚本（只影响 target 侧） |
 
-恢复顺序 `actions/cache`（快、7 天无访问回收）→ Release `cache-backup` 资产（`.tzst`，超过 2 GiB 跳过）；保存时两条都写，备份失败只 warning。工具链刚编完会先存一份 `<key>-early`（`save-early`），防止后续 200 分钟编译超时把工具链全丢了；轮换时优先保留不带 `-early` 的正式 key。
+恢复顺序：`actions/cache` 构建缓存（快、7 天无访问回收）→ ccache 滚动缓存（按前缀取最新一份）→ Release `cache-backup` 资产（`.tzst`，只含 `staging_dir/host*` + `tool*`，超过 2 GiB 跳过）；保存时构建缓存两条通道都写，备份失败只 warning。工具链刚编完会先存一份 `<key>-early`（`save-early`），防止后续 200 分钟编译超时把工具链全丢了；轮换时优先保留不带 `-early` 的正式 key。
 
-`prepare` 做四件事：还原 `build_dir` 的 host 戳、刷新非 target 的 stamp、写 `tmp/.build`、`touch` 目录本身。**精确命中**（`cache-hit=true`，或 Release 资产名去 `.tzst` 等于本次 key）才保留 tools / toolchain 的 compile 戳，前缀回退或旧代会删掉它们触发补编。`source` 模式还会把 `build_dir/host` 的 `.built` / `.configured` / `.prepared*` 只冻戳到 `staging_dir/host/.builddir-stamps/`（压缩后不到 10 KB），避免 golang / rust 每轮自举（实测 20~40 分钟、13~14 GB）；`prebuilt` 模式不冻，那里是指向 runner 的符号链接，重跑一遍更安全。
+`prepare` 做四件事：还原 `build_dir` 的 host 戳、刷新非 target 的 stamp、写 `tmp/.build`、`touch` 目录本身。**精确命中**（`cache-hit=true`，命中同指纹的 `<key>-early`，或 Release 资产名去 `.tzst` 等于本次 key）才保留 tools / toolchain 的 compile 戳，前缀回退到旧指纹或旧代会删掉它们触发补编。`source` 模式还会把 `build_dir/host` 的 `.built` / `.configured` / `.prepared*` 只冻戳到 `staging_dir/host/.builddir-stamps/`（压缩后不到 10 KB），避免 golang / rust 每轮自举（实测 20~40 分钟、13~14 GB）；`prebuilt` 模式不冻，那里是指向 runner 的符号链接，重跑一遍更安全。
 
-`HOST_MODE` 进前缀，`prebuilt` 与 `source` 不共用缓存。旧代由主流程 / 预热末尾的 `cache-rollover` job 删除，`cache-clean.yml` 与 `cache-keepalive.yml` 负责日常清理和保活。
+`HOST_MODE` 进前缀，`prebuilt` 与 `source` 不共用缓存。批量构建里 ccache 滚动缓存只由该 SoC 首个 job（`soc_first`）保存，避免多个 job 抢同一个 key。`.ccache` 不进 Release 备份（逐轮累计可达 1~2 GB，单独走滚动缓存）。旧代由主流程 / 预热末尾的 `cache-rollover` job 删除，`cache-clean.yml` 与 `cache-keepalive.yml` 负责日常清理和保活；`scripts/cache-roll.jq` 按「剥 `-early` → 剥 40 位工具链指纹 → 剥 6 位周号 / 剥 ccache 尾部 `-<run_id>-<attempt>`」分组，每组只留最新一份。
 
 ## 固件发布与产物
 
@@ -148,7 +154,7 @@ NPU 固件由 ponwrt 自带 `linux-firmware` 提供，不在本仓库，工作�
 
 - 多数 AN7581 机型：`airoha-en7581-npu-firmware=y`；
 - WiFi 6（MT7916）机型：`airoha-en7581-mt7916-npu-firmware=y`；
-- AN4475-G2（WiFi 7 / MT7996）：`airoha-en7581-mt7996-npu-firmware=y`；
+- AN4475-G2（WiFi 7 / MT7996）：`airoha-en7581-mt7990-npu-firmware=y`；
 - HM2004-DU 与 AN4475-G2 都把通用 `airoha-en7581-npu-firmware` 写成 `=n`，只留对应 WiFi offload 固件；AN4475 的 `CONFIG_FTTR_NPU=y` 依赖的就是 mt7996 那份。
 
 排查时看内核日志与 `/lib/firmware/airoha/` 下的文件即可；固件缺失通常表现为驱动 deferred probe。
@@ -164,6 +170,8 @@ NPU 固件由 ponwrt 自带 `linux-firmware` 提供，不在本仓库，工作�
 | Rust `E0463: can't find crate for std` | `prepare-rust.sh` 报告：target triple、libc 判定、std 冒烟；失败会清 `.rust_installed` 退回源码自举 |
 | 缓存「命中」却全量重编 | `pwrt-cache.sh prepare` 四件事、`CACHE_EXACT` 判定、`Build host go/rust from source` 的 warning |
 | 缓存一直 miss | `source` / `branch` / `soc` / `prebuilt_host` 是否与预热一致；两种 host 模式不共用前缀 |
+| 工具链重复重编（缓存没失效却补编） | 看 Summary 里本次 key 的工具链指纹：改了 `tools/`、`toolchain/`、`include/`、`scripts/`、`rules.mk`、`Makefile`、`feeds.conf.default` 就会换指纹；只改 `target/`、`package/` 不会 |
+| ccache 命中率低 / 缓存占用飙升 | Summary 的 `ccache` 行（恢复自哪一份）；`cache-clean.yml` 用 `rollover` 只留最新一份，或 `prefix` 清 `ponwrt-ccache-...` |
 | FTTR 包被剔除 | `tmp/.packageinfo` 里有没有 `openwrt-fttr` / `kmod-h3c-fmcs` / `kmod-fiberhome-fsl`；公开仓库拉取失败看网络，私有镜像用 `test-private-repo.yml` 验证凭证 |
 | Artifact 上传失败 | 仓库 Artifact 配额与保留期；构建日志 artifact 固定 14 天 |
 
@@ -172,9 +180,9 @@ NPU 固件由 ponwrt 自带 `linux-firmware` 提供，不在本仓库，工作�
 - `repository_dispatch` 触发时所有 choice 输入为空，走 `env` 回退值；`PRIVATE_REPO` 回退的是 `qwe-qaq/openwrt-fttr`，与手动默认值不同。
 - 单机型工作流的 `profile` choice 里没有 `all`；代码虽保留 `all` 分支，但本仓库没有 `configs/an7581.config` / `an7583.config`，直接走会因找不到配置失败。批量请用 `Build-PonWrt-all.yml`。
 - `AN4475-G2` 必须 `source=fork`；两份 FTTR 配置的平台 feature 必须二选一。
-- `USE_CCACHE` 默认 `false`，缓存路径里的 `.ccache` 多数时候是空目录；想开要在 workflow 里改 `env`，流程会自动补装 `tools/ccache` 并做兜底。
+- `USE_CCACHE` 默认 `true`（上限 2G），ccache 对象走独立的滚动缓存 `ponwrt-ccache-<...>-<run_id>-<attempt>`，不进 Release 备份；想关在 workflow 的 `env` 里改成 `false` 即可，流程会自动补装 `tools/ccache` 并用系统 ccache 兜底。
 - 单机型 Release 是滚动页且固件名带时间戳，同名新包会累积，需要手动清理或靠旧 tag 清理策略；批量流程有 `prune_release` 兜底。
-- XxEasyMesh 的 `xxeasymeshd` 是 7.4 MiB 预编译二进制，装不进小 flash 的机型就把 `ADD_XXEASYMESH` 和两份配置里的 `=y` 一起关掉。
+- ZMesh / ZMesh Agent 源码分别拉自 `xxxpush/xxmesh` 与 `xxxpush/xxmesh-agent`；小 flash 机型要精简时把 `ADD_ZMESH` / `ADD_ZMESH_AGENT` 改成 `false`，并同步删掉 `configs/<机型>.config` 里对应 `CONFIG_PACKAGE_zmesh*=y` 行（或改 `# ... is not set`）。
 
 
 ## 致谢
@@ -182,8 +190,9 @@ NPU 固件由 ponwrt 自带 `linux-firmware` 提供，不在本仓库，工作�
 - [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt) — CI 模板
 - [pbs05/ponwrt](https://github.com/pbs05/ponwrt)  — AN758x 源码
 - [VIKINGYFY/OpenWRT-CI](https://github.com/VIKINGYFY/OpenWRT-CI) — 滚动构建缓存方案
+- [qwe-qaq/Actions-ZWRT-ZX2791XX](https://github.com/qwe-qaq/Actions-ZWRT-ZX2791XX) — 工具链指纹 key 与 ccache 滚动缓存口径
 - [LazuliKao/openwrt-fttr](https://github.com/LazuliKao/openwrt-fttr)、[LazuliKao/luci-app-fttr](https://github.com/LazuliKao/luci-app-fttr) — FTTR 后端与前端
 - [Enceka/luci-app-airoha-npu](https://github.com/Enceka/luci-app-airoha-npu)、`qwe-qaq/luci-app` — Airoha 状态页与 LuCI 插件
-- XxEasyMesh 2.0.3 — 随仓库分发的 aarch64 预编译包
+- [xxxpush/xxmesh](https://github.com/xxxpush/xxmesh)、[xxxpush/xxmesh-agent](https://github.com/xxxpush/xxmesh-agent) — ZMesh 控制端 / LuCI 与受控微代理
 
 刷机有变砖风险，请先备份原厂 flash 与 PON / 校准数据。

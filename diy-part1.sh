@@ -10,9 +10,6 @@ echo "拉取可选插件 (diy-part1.sh)"
 echo "=========================================="
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
-# 本 CI 仓库根目录（脚本随 checkout 一起下来，workflow 用绝对路径调用）
-# 预编译 / 本地维护的包放在 packages/ 下（XxEasyMesh 那段，当前已关闭）。
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 # ---------------------------------------------------------
 # 插件开关
 # ⚠ 关掉某个开关，defconfig 会把 config 里对应的 =y 静默剔除 —— 两处必须一起改。
@@ -46,15 +43,13 @@ ADD_LUCI_APP=true       # qwe-qaq/luci-app 仓库（monorepo）
                         #   │  ★仅 an4475-g2 的 config =y：灯位是这块板的 PCA9555 脚位
                         #   └─ luci-app-fttr-bootsel 开机选 FTTR 开/关（系统 → fttr状态）
                         #      ★仅 h3c_hm2004-du 的 config =y：改写 U-Boot env 切 FIT 配置
-ADD_XXEASYMESH=false   # XxEasyMesh：已关闭，全系改用 ZMesh（见下方 ADD_ZMESH）
-                        #   源本是本仓库 packages/xxeasymesh 与 packages/luci-app-xxeasymesh
-                        #   （不走 git clone：上游只发 tar.gz，没有源码仓）
-                        #   ⚠ 与 ZMesh 同为 Mesh 控制面，同时开会争抢 hostapd / UCI wireless；
-                        #     12 份 configs/*.config 已把两个包写成 is not set，两处必须一致
 # 以下开关可被环境变量覆盖（: ${VAR:=默认}）；选「不拉仓库」时 workflow 注入 ADD_FTTR=false
-: "${ADD_ZMESH:=true}"      # ZMesh：跨厂商 Mesh 控制端 + 802.11k/v/r 漫游（fxfall/zmesh@main）
-                            #   拉 zmesh/ 与 luci-app-zmesh/ 进 package/custom，可用 ADD_ZMESH=false 关
-                            #   ⚠ 12 份 configs/*.config 已统一 =y；XxEasyMesh 已关为 is not set
+: "${ADD_ZMESH:=true}"       # ZMesh：跨厂商 Mesh 控制端 + 802.11k/v/r 漫游（xxxpush/xxmesh@main）
+                             #   拉 zmesh/ 与 luci-app-zmesh/ 进 package/custom，可用 ADD_ZMESH=false 关
+                             #   ⚠ 12 份 configs/*.config 已统一 =y
+: "${ADD_ZMESH_AGENT:=true}" # ZMesh Agent：受控节点微代理（xxxpush/xxmesh-agent@main）
+                             #   拉 zmesh-agent/ 进 package/custom，可用 ADD_ZMESH_AGENT=false 关
+                             #   ⚠ 12 份 configs/*.config 已统一 =y
 : "${ADD_FTTR:=true}"       # FTTR 全家桶总开关（下面的子开关都受它管）★H3C / AN4475 两平台共用
 : "${ADD_FMCS:=true}"       # h3c-fmcs：Micro-OLT FPGA 内核驱动（kmod-h3c-fmcs）★仅 HM2004-DU
 : "${ADD_FMCS_FW:=true}"    # h3c-fmcs-firmware：FPGA 比特流包 ★仅 HM2004-DU
@@ -112,37 +107,9 @@ if [ "$ADD_LUCI_APP" = "true" ]; then
 fi
 
 # =========================================================
-# XxEasyMesh —— 预编译 aarch64 包（守护进程 + LuCI 界面）
-#
-# 上游只发 xxeasymesh-<ver>-aarch64.tar.gz，没有源码仓，所以这里不 clone：
-# 解包后的内容随本仓库走（packages/xxeasymesh、packages/luci-app-xxeasymesh），
-# 整目录拷进 package/custom。目录名即包名（luci.mk 用 $(notdir $(CURDIR))），不能改名。
-# 对应 configs/*.config 里的 CONFIG_PACKAGE_xxeasymesh / luci-app-xxeasymesh（当前均为 is not set）。
-# =========================================================
-if [ "$ADD_XXEASYMESH" = "true" ]; then
-  for p in xxeasymesh luci-app-xxeasymesh; do
-    SRC="$REPO_DIR/packages/$p"
-    if [ ! -f "$SRC/Makefile" ]; then
-      echo "::error::$SRC/Makefile 不存在（仓库里没带 packages/$p？）"
-      exit 1
-    fi
-    rm -rf "$PKG_DIR/$p"
-    cp -a "$SRC" "$PKG_DIR/$p"
-    echo "✅ 已拷贝: $p  (版本 $(grep -m1 '^PKG_VERSION' "$PKG_DIR/$p/Makefile" 2>/dev/null | sed 's/PKG_VERSION:=//'))"
-  done
-
-  # 预编译二进制是本包唯一的实体产物，缺了就是空壳包 —— 早点报错，别等镜像组装
-  if [ ! -f "$PKG_DIR/xxeasymesh/src/xxeasymeshd" ]; then
-    echo "::error::packages/xxeasymesh/src/xxeasymeshd 缺失，XxEasyMesh 装不进固件"
-    exit 1
-  fi
-  echo "   xxeasymeshd: $(du -h "$PKG_DIR/xxeasymesh/src/xxeasymeshd" | cut -f1)"
-fi
-
-# =========================================================
 # ZMesh —— 跨厂商 Wi-Fi Mesh 控制端与 802.11k/v/r 无缝漫游引擎
-#   源 https://github.com/fxfall/zmesh（分支 main），GPL-2.0-only
-#   zmesh/          : 一份 Makefile 生成 zmeshd-ir / zmeshd / zmesh-ctl / 7 个 zmesh-mod-* 共 10 个包
+#   源 https://github.com/xxxpush/xxmesh（分支 main），GPL-2.0-only
+#   zmesh/          : 一份 Makefile 生成 zmeshd-ir / zmeshd / zmesh-ctl / 协议模块共 10 个包
 #   luci-app-zmesh/ : LuCI 界面（include feeds/luci/luci.mk，目录名即包名，不能改名）
 # ⚠ 拷进去的是源码树形态，不是独立 IPK/APK：上游仓库自带的
 #   .github/workflows 只产出独立包，不参与本 CI 的固件组装。
@@ -152,8 +119,8 @@ fi
 # =========================================================
 if [ "$ADD_ZMESH" = "true" ]; then
   ZMESH_TMP="$(mktemp -d)/zmesh"
-  if ! clone "https://github.com/fxfall/zmesh" "$ZMESH_TMP" main; then
-    echo "::error::fxfall/zmesh 拉取失败，zmeshd / luci-app-zmesh 会被 defconfig 剔除"
+  if ! clone "https://github.com/xxxpush/xxmesh" "$ZMESH_TMP" main; then
+    echo "::error::xxxpush/xxmesh 拉取失败，zmeshd / luci-app-zmesh 会被 defconfig 剔除"
     exit 1
   fi
   for p in zmesh luci-app-zmesh; do
@@ -173,7 +140,27 @@ if [ "$ADD_ZMESH" = "true" ]; then
     echo "⚠ 已补 BuildPackage 扫描标记"
   fi
   rm -rf "$ZMESH_TMP"
-  echo "   XxEasyMesh 已在 configs/*.config 关闭，不会与 ZMesh 争抢 hostapd / UCI wireless"
+fi
+
+# =========================================================
+# ZMesh Agent —— 受控节点微代理（EasyMesh R2 + ZMesh-Ext v1）
+#   源 https://github.com/xxxpush/xxmesh-agent（分支 main），GPL-2.0-only
+#   zmesh-agent/ : 零外部依赖静态 C11 单二进制（~130 KiB）+ procd init
+# =========================================================
+if [ "$ADD_ZMESH_AGENT" = "true" ]; then
+  ZMESH_AGENT_TMP="$(mktemp -d)/zmesh-agent-repo"
+  if ! clone "https://github.com/xxxpush/xxmesh-agent" "$ZMESH_AGENT_TMP" main; then
+    echo "::error::xxxpush/xxmesh-agent 拉取失败，zmesh-agent 会被 defconfig 剔除"
+    exit 1
+  fi
+  if [ ! -f "$ZMESH_AGENT_TMP/zmesh-agent/Makefile" ]; then
+    echo "::error::$ZMESH_AGENT_TMP/zmesh-agent/Makefile 不存在，包无法被索引"
+    exit 1
+  fi
+  rm -rf "$PKG_DIR/zmesh-agent"
+  cp -a "$ZMESH_AGENT_TMP/zmesh-agent" "$PKG_DIR/zmesh-agent"
+  echo "✅ 已拷贝: zmesh-agent  (版本 $(grep -m1 '^PKG_VERSION' "$PKG_DIR/zmesh-agent/Makefile" 2>/dev/null | sed 's/PKG_VERSION:=//'))"
+  rm -rf "$ZMESH_AGENT_TMP"
 fi
 
 # =========================================================
@@ -699,6 +686,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   [ "$ADD_TASKPLAN"  = "true" ] && REQUIRED="$REQUIRED luci-app-taskplan"
   [ "$ADD_OAF"       = "true" ] && REQUIRED="$REQUIRED luci-app-oaf"
   [ "$ADD_ZMESH"     = "true" ] && REQUIRED="$REQUIRED zmeshd-ir zmeshd zmesh-ctl luci-app-zmesh"
+  [ "$ADD_ZMESH_AGENT" = "true" ] && REQUIRED="$REQUIRED zmesh-agent"
   true
   if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FTTR_PROFILE" = "fiberhome_an4475-g2" ]; }; then
     # 两平台共用：luci-app-fttr → openwrt-fttr
